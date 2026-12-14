@@ -11,6 +11,7 @@ import { VirtualDesktop } from './components/VirtualDesktop';
 import { DiagnosticsPanel } from './components/DiagnosticsPanel';
 import { LogsPanel } from './components/LogsPanel';
 import { SettingsPanel } from './components/SettingsPanel';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   CaptureSurface,
   ClipboardItem,
@@ -662,6 +663,7 @@ export default function App() {
       </div>
 
       <FooterBar />
+      <OfflineIndicator />
     </div>
   );
 }

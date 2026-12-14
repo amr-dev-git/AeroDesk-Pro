@@ -12,6 +12,7 @@ import {
   Check,
 } from 'lucide-react';
 import { AeroLogo } from './AeroLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 import { LogEntry, NavSection } from '../types/remote';
 import { SignalingConnectionState } from '../services/signaling';
 
@@ -122,8 +123,10 @@ export const Header: React.FC<HeaderProps> = ({
         })}
       </nav>
 
-      {/* Right: Notification Bell & Local Device Profile */}
+      {/* Right: PWA Install, Notification Bell & Local Device Profile */}
       <div className="flex items-center gap-3 shrink-0 relative">
+        <PWAInstallButton />
+
         {/* Notifications Button */}
         <div className="relative">
           <button
