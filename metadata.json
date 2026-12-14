@@ -1,0 +1,6 @@
+{
+  "name": "AeroDesk Pro - High-Performance PC-to-PC Remote Control & Window Streamer",
+  "description": "Ultra-low-latency PC-to-PC remote desktop and application window control suite with real-time WebRTC display streaming, multi-window switching, input synchronization, and protocol architecture guides.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
