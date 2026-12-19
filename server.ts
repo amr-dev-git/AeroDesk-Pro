@@ -115,9 +115,19 @@ async function startServer() {
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({
-    server,
-    path: '/ws',
+    noServer: true,
     maxPayload: MAX_WS_PAYLOAD_BYTES,
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    const rawUrl = req.url || '';
+    const qIndex = rawUrl.indexOf('?');
+    const pathname = qIndex !== -1 ? rawUrl.slice(0, qIndex) : rawUrl;
+    if (pathname === '/ws') {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+    }
   });
 
   // Health & room summary endpoint (never leaks PINs or secrets)
@@ -584,9 +594,24 @@ async function startServer() {
 
   // Vite middleware in dev or static files in production
   if (process.env.NODE_ENV !== 'production') {
+    const devAllowedHosts: string[] = ['.run.app'];
+    if (process.env.APP_URL) {
+      try {
+        devAllowedHosts.push(new URL(process.env.APP_URL).hostname);
+      } catch {
+        // Ignore malformed APP_URL
+      }
+    }
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: devAllowedHosts,
+        ws: {
+          server,
+          path: '/__vite_ws',
+        },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
