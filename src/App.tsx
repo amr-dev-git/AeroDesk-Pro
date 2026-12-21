@@ -12,6 +12,18 @@ import { DiagnosticsPanel } from './components/DiagnosticsPanel';
 import { LogsPanel } from './components/LogsPanel';
 import { SettingsPanel } from './components/SettingsPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { AuthDashboard } from './components/AuthDashboard';
+import { AeroLogo } from './components/AeroLogo';
+import { User, onAuthStateChanged, signOut } from 'firebase/auth';
+import {
+  auth,
+  CloudUserDevice,
+  deleteUserDevice,
+  ensureUserProfile,
+  loadUserDevices,
+  saveUserDevice,
+  updateUserProfileFields,
+} from './services/firebase';
 import {
   CaptureSurface,
   ClipboardItem,
@@ -86,6 +98,11 @@ export default function App() {
 
   const [activeSection, setActiveSection] = useState<NavSection>(urlRoom ? 'sessions' : 'dashboard');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  const [authReady, setAuthReady] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [verifiedEmailFlag, setVerifiedEmailFlag] = useState(false);
+  const [cloudDevices, setCloudDevices] = useState<CloudUserDevice[]>([]);
 
   const [deviceId, setDeviceId] = useState<string>(() => getOrCreateLocalDeviceId());
   const [deviceOwnerToken, setDeviceOwnerToken] = useState<string>(
@@ -172,6 +189,7 @@ export default function App() {
   const isDeviceRegisteredRef = useRef(isDeviceRegistered);
   const isHostingRef = useRef(isHosting);
   const hasRemoteStreamRef = useRef(hasRemoteStream);
+  const authUserRef = useRef<User | null>(authUser);
   roleRef.current = role;
   roomIdRef.current = roomId;
   configRef.current = config;
@@ -181,6 +199,7 @@ export default function App() {
   isDeviceRegisteredRef.current = isDeviceRegistered;
   isHostingRef.current = isHosting;
   hasRemoteStreamRef.current = hasRemoteStream;
+  authUserRef.current = authUser;
 
   const appendLog = useCallback(
     (level: LogEntry['level'], source: LogEntry['source'], message: string, notify = false) => {
@@ -223,6 +242,9 @@ export default function App() {
     setDeviceName(name);
     localStorage.setItem(STORAGE_KEYS.DEVICE_NAME, name);
     appendLog('info', 'System', `Local device renamed to "${name}".`);
+    if (authUserRef.current?.emailVerified) {
+      updateUserProfileFields(authUserRef.current.uid, { displayName: name }).catch(() => {});
+    }
     if (isDeviceRegisteredRef.current) {
       signalingService.registerDevice(
         deviceIdRef.current,
@@ -258,8 +280,17 @@ export default function App() {
 
   const handleUnregisterDevice = () => {
     setRegistrationError(null);
+    const targetId = deviceIdRef.current;
+    const uid = authUserRef.current?.uid;
+    if (uid && authUserRef.current?.emailVerified) {
+      deleteUserDevice(uid, targetId)
+        .then(() => {
+          setCloudDevices((prev) => prev.filter((d) => d.deviceId !== targetId));
+        })
+        .catch(() => {});
+    }
     const sent = signalingService.unregisterDevice(
-      deviceIdRef.current,
+      targetId,
       deviceOwnerTokenRef.current || undefined
     );
     if (!sent) {
@@ -268,6 +299,25 @@ export default function App() {
       localStorage.removeItem(STORAGE_KEYS.DEVICE_REGISTERED);
       localStorage.removeItem(STORAGE_KEYS.DEVICE_OWNER_TOKEN);
       signalingService.clearRegisteredDevice();
+    }
+  };
+
+  const handleSignOut = async () => {
+    webrtcManager.disconnect();
+    signalingService.disconnect();
+    setIsHosting(false);
+    setHasRemoteStream(false);
+    setLocalStream(null);
+    setRemoteStream(null);
+    setPeers([]);
+    setRegisteredDevices([]);
+    setCloudDevices([]);
+    setConnectionError(null);
+    setRegistrationError(null);
+    try {
+      await signOut(auth);
+    } catch (err) {
+      console.error('Sign out error:', err);
     }
   };
 
@@ -324,8 +374,52 @@ export default function App() {
     });
   }, [config.allowControl, config.allowFileTransfer, config.allowClipboard]);
 
-  // Initialize signaling & WebRTC callbacks once
+  // Auth state gate (Firebase Auth)
   useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      setVerifiedEmailFlag(Boolean(user?.emailVerified));
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  const isAuthenticated = Boolean(authReady && authUser && (authUser.emailVerified || verifiedEmailFlag));
+  const authenticatedUid = isAuthenticated ? authUser!.uid : '';
+
+  // Load Firestore profile & saved registered PCs for the verified user
+  useEffect(() => {
+    if (!authenticatedUid || !authUser) return;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const profile = await ensureUserProfile(
+          authUser,
+          deviceNameRef.current,
+          deviceIdRef.current
+        );
+        if (cancelled) return;
+        const storedLocalName = localStorage.getItem(STORAGE_KEYS.DEVICE_NAME);
+        if (!storedLocalName && profile.displayName) {
+          setDeviceName(profile.displayName);
+        }
+        const saved = await loadUserDevices(authenticatedUid);
+        if (cancelled) return;
+        setCloudDevices(saved);
+      } catch (err) {
+        console.error('Failed to sync account data:', err);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authenticatedUid, authUser]);
+
+  // Initialize signaling & WebRTC callbacks only after verified sign-in
+  useEffect(() => {
+    if (!isAuthenticated) return;
     appendLog('info', 'System', `AeroDesk Pro initialized on ${env.os} (${env.browser}).`);
     webrtcManager.setPermissions({
       allowControl: configRef.current.allowControl,
@@ -425,6 +519,21 @@ export default function App() {
           setRegisteredDevices((prev) =>
             prev.map((d) => ({ ...d, isCurrent: d.deviceId === reg.deviceId }))
           );
+          if (authUserRef.current?.emailVerified) {
+            const uid = authUserRef.current.uid;
+            saveUserDevice(uid, {
+              deviceId: reg.deviceId,
+              name: reg.name,
+              os: reg.os,
+              browser: reg.browser,
+              deviceType: reg.deviceType,
+              roomId: reg.roomId || reg.deviceId,
+            })
+              .then(() => loadUserDevices(uid))
+              .then((list) => setCloudDevices(list))
+              .catch(() => {});
+            updateUserProfileFields(uid, { defaultDeviceId: reg.deviceId }).catch(() => {});
+          }
           if (
             roleRef.current === 'host' &&
             !isHostingRef.current &&
@@ -592,8 +701,9 @@ export default function App() {
       unsubState();
       unsubMessages();
       webrtcManager.disconnect();
+      signalingService.disconnect();
     };
-  }, [appendLog, env.browser, env.os, recordSession]);
+  }, [appendLog, env.browser, env.os, isAuthenticated, recordSession]);
 
   const handleStartHosting = async () => {
     setConnectionError(null);
@@ -703,7 +813,57 @@ export default function App() {
     });
   };
 
+  const mergedRegisteredDevices = useMemo<RegisteredDevice[]>(() => {
+    const map = new Map<string, RegisteredDevice>();
+    for (const d of registeredDevices) {
+      map.set(d.deviceId, { ...d, isCurrent: d.deviceId === deviceId });
+    }
+    for (const c of cloudDevices) {
+      if (!map.has(c.deviceId)) {
+        const ts = c.updatedAt?.toMillis?.() || Date.now();
+        map.set(c.deviceId, {
+          deviceId: c.deviceId,
+          name: c.name,
+          os: c.os,
+          browser: c.browser,
+          deviceType: c.deviceType,
+          roomId: c.roomId || c.deviceId,
+          hasPin: false,
+          online: false,
+          lastSeen: ts,
+          registeredAt: c.createdAt?.toMillis?.() || ts,
+          isCurrent: c.deviceId === deviceId,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      return b.lastSeen - a.lastSeen;
+    });
+  }, [cloudDevices, deviceId, registeredDevices]);
+
   const isPeerConnected = peers.length > 1 || hasRemoteStream;
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen aero-bg text-slate-100 flex flex-col items-center justify-center gap-3">
+        <AeroLogo className="w-12 h-12 animate-pulse drop-shadow-[0_0_16px_rgba(34,211,238,0.45)]" />
+        <div className="text-sm font-semibold text-slate-300">Loading AeroDesk Pro...</div>
+      </div>
+    );
+  }
+
+  if (!authUser || !isAuthenticated) {
+    return (
+      <AuthDashboard
+        pendingVerificationUser={authUser && !isAuthenticated ? authUser : null}
+        onVerificationComplete={(verifiedUser) => {
+          setAuthUser(verifiedUser);
+          setVerifiedEmailFlag(Boolean(verifiedUser.emailVerified));
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen aero-bg text-slate-100 flex flex-col">
@@ -714,6 +874,8 @@ export default function App() {
         deviceName={deviceName}
         deviceId={deviceId}
         isDeviceRegistered={isDeviceRegistered}
+        userEmail={authUser.email}
+        onSignOut={handleSignOut}
         onChangeDeviceName={handleChangeDeviceName}
         notifications={notifications}
         onClearNotifications={() => setNotifications([])}
@@ -763,7 +925,7 @@ export default function App() {
               displayMediaSupported={displayMediaSupported}
               deviceId={deviceId}
               isDeviceRegistered={isDeviceRegistered}
-              registeredDevices={registeredDevices}
+              registeredDevices={mergedRegisteredDevices}
               onGenerateNewDeviceId={() => handleGenerateNewDeviceId(true)}
             />
           )}
@@ -805,7 +967,7 @@ export default function App() {
               isDeviceRegistered={isDeviceRegistered}
               signalingState={signalingState}
               registrationError={registrationError}
-              registeredDevices={registeredDevices}
+              registeredDevices={mergedRegisteredDevices}
               onRegisterDevice={handleRegisterDevice}
               onUnregisterDevice={handleUnregisterDevice}
               onGenerateNewDeviceId={() => handleGenerateNewDeviceId(false)}

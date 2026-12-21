@@ -214,6 +214,27 @@ class SignalingService {
     this.send('leave_room', {});
   }
 
+  disconnect() {
+    this.manualDisconnect = true;
+    this.currentRoomId = '';
+    this.currentPin = '';
+    this.registeredDevice = null;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.stopPing();
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {
+        // Ignore close errors
+      }
+      this.ws = null;
+    }
+    this.updateState('disconnected');
+  }
+
   updatePermissions(permissions: RoomPermissions) {
     this.currentPermissions = permissions;
     this.send('update_permissions', permissions);

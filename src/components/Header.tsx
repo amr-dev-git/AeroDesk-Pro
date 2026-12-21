@@ -11,6 +11,7 @@ import {
   ChevronDown,
   Check,
   Copy,
+  LogOut,
 } from 'lucide-react';
 import { AeroLogo } from './AeroLogo';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -24,6 +25,8 @@ interface HeaderProps {
   deviceName: string;
   deviceId: string;
   isDeviceRegistered: boolean;
+  userEmail?: string | null;
+  onSignOut: () => void;
   onChangeDeviceName: (name: string) => void;
   notifications: LogEntry[];
   onClearNotifications: () => void;
@@ -38,6 +41,8 @@ export const Header: React.FC<HeaderProps> = ({
   deviceName,
   deviceId,
   isDeviceRegistered,
+  userEmail,
+  onSignOut,
   onChangeDeviceName,
   notifications,
   onClearNotifications,
@@ -273,6 +278,24 @@ export const Header: React.FC<HeaderProps> = ({
                   </button>
                 </div>
               </form>
+              <div className="mt-3 pt-2.5 border-t border-cyan-500/15 space-y-2">
+                {userEmail && (
+                  <div className="text-[11px] font-mono text-slate-400 truncate" title={userEmail}>
+                    {userEmail}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowProfileMenu(false);
+                    onSignOut();
+                  }}
+                  className="w-full py-1.5 px-3 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
+                </button>
+              </div>
             </div>
           )}
         </div>
