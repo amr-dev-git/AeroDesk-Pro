@@ -41,7 +41,23 @@ interface Room {
   createdAt: number;
 }
 
+interface RegisteredDeviceRecord {
+  deviceId: string;
+  name: string;
+  os: string;
+  browser: string;
+  deviceType: 'desktop' | 'mobile';
+  roomId: string;
+  hasPin: boolean;
+  online: boolean;
+  lastSeen: number;
+  registeredAt: number;
+  ownerTokenHash: string;
+  socket?: WebSocket;
+}
+
 const rooms = new Map<string, Room>();
+const registeredDevices = new Map<string, RegisteredDeviceRecord>();
 const pinRateLimits = new Map<string, { attempts: number; lockedUntil: number }>();
 
 const ROOM_ID_REGEX = /^[A-Za-z0-9_-]{3,32}$/;
@@ -50,6 +66,8 @@ const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB max browser transfer
 const MAX_FILE_CHUNKS = Math.ceil(MAX_FILE_SIZE_BYTES / (24 * 1024)) + 2;
 const MAX_PIN_ATTEMPTS = 5;
 const PIN_LOCK_MS = 30_000;
+const MAX_REGISTERED_DEVICES = 500;
+const OFFLINE_DEVICE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 const ALLOWED_RELAY_TYPES = new Set([
   'webrtc_offer',
@@ -97,6 +115,56 @@ function verifyPin(pin: string, salt: string, storedHashHex: string): boolean {
   }
 }
 
+function hashToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function verifyToken(token: string, expectedHashHex: string): boolean {
+  if (!token || typeof token !== 'string') return false;
+  try {
+    const candidate = Buffer.from(hashToken(token), 'hex');
+    const expected = Buffer.from(expectedHashHex, 'hex');
+    if (candidate.length !== expected.length) return false;
+    return crypto.timingSafeEqual(candidate, expected);
+  } catch {
+    return false;
+  }
+}
+
+function toPublicDevice(record: RegisteredDeviceRecord) {
+  return {
+    deviceId: record.deviceId,
+    name: record.name,
+    os: record.os,
+    browser: record.browser,
+    deviceType: record.deviceType,
+    roomId: record.roomId,
+    hasPin: record.hasPin,
+    online: record.online,
+    lastSeen: record.lastSeen,
+    registeredAt: record.registeredAt,
+  };
+}
+
+function pruneRegisteredDevices() {
+  const cutoff = Date.now() - OFFLINE_DEVICE_TTL_MS;
+  for (const [deviceId, record] of registeredDevices.entries()) {
+    if (!record.online && record.lastSeen < cutoff) {
+      registeredDevices.delete(deviceId);
+    }
+  }
+}
+
+function getPublicRegisteredDevices() {
+  pruneRegisteredDevices();
+  return Array.from(registeredDevices.values())
+    .sort((a, b) => {
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      return b.lastSeen - a.lastSeen;
+    })
+    .map(toPublicDevice);
+}
+
 function isPlainObject(val: unknown): val is Record<string, any> {
   return typeof val === 'object' && val !== null && !Array.isArray(val);
 }
@@ -136,12 +204,21 @@ async function startServer() {
     rooms.forEach((r) => {
       totalPeers += r.clients.size;
     });
+    pruneRegisteredDevices();
     res.json({
       status: 'ok',
       activeRooms: rooms.size,
       activePeers: totalPeers,
+      registeredDevices: registeredDevices.size,
       uptime: Math.floor(process.uptime()),
       timestamp: Date.now(),
+    });
+  });
+
+  // Public registered PC directory (never exposes ownerTokenHash or PIN hashes)
+  app.get('/api/devices', (_req, res) => {
+    res.json({
+      devices: getPublicRegisteredDevices(),
     });
   });
 
@@ -179,6 +256,7 @@ async function startServer() {
   // WebSocket signaling for WebRTC peer-to-peer PC remote control
   wss.on('connection', (ws: WebSocket, req) => {
     let currentPeer: PeerClient | null = null;
+    const socketDeviceIds = new Set<string>();
     const remoteIp =
       (typeof req.headers['x-forwarded-for'] === 'string'
         ? req.headers['x-forwarded-for'].split(',')[0].trim()
@@ -218,9 +296,31 @@ async function startServer() {
         });
         if (room.clients.size === 0) {
           rooms.delete(roomId);
+          syncRegisteredDevicePin(roomId, false);
         }
       }
       currentPeer = null;
+    };
+
+    const cleanupSocket = () => {
+      leaveCurrentRoom();
+      if (socketDeviceIds.size > 0) {
+        let changed = false;
+        const now = Date.now();
+        socketDeviceIds.forEach((deviceId) => {
+          const rec = registeredDevices.get(deviceId);
+          if (rec && rec.socket === ws) {
+            rec.online = false;
+            rec.socket = undefined;
+            rec.lastSeen = now;
+            changed = true;
+          }
+        });
+        socketDeviceIds.clear();
+        if (changed) {
+          broadcastDeviceDirectory();
+        }
+      }
     };
 
     ws.on('message', (rawMessage: string | Buffer) => {
@@ -246,6 +346,137 @@ async function startServer() {
           type: 'pong',
           payload: { clientTimestamp, serverTimestamp: Date.now() },
         });
+        return;
+      }
+
+      if (type === 'get_devices') {
+        sendJson({
+          type: 'device_directory',
+          payload: { devices: getPublicRegisteredDevices() },
+        });
+        return;
+      }
+
+      if (type === 'register_device') {
+        const deviceId = typeof payload.deviceId === 'string' ? payload.deviceId.trim().toUpperCase() : '';
+        if (!ROOM_ID_REGEX.test(deviceId)) {
+          sendError('INVALID_DEVICE_ID', 'PC ID must be 3–32 characters (letters, numbers, - or _).');
+          return;
+        }
+
+        const name = sanitizeText(payload.name, 48, 'Workstation');
+        const os = sanitizeText(payload.os, 64, 'Unknown OS');
+        const browser = sanitizeText(payload.browser, 48, 'Web Browser');
+        const deviceType = payload.deviceType === 'mobile' ? 'mobile' : 'desktop';
+        const providedToken = typeof payload.ownerToken === 'string' ? payload.ownerToken.trim() : '';
+        const previousDeviceId =
+          typeof payload.previousDeviceId === 'string' ? payload.previousDeviceId.trim().toUpperCase() : '';
+
+        pruneRegisteredDevices();
+        const existing = registeredDevices.get(deviceId);
+        const now = Date.now();
+        let activeOwnerToken = providedToken;
+        let record: RegisteredDeviceRecord;
+
+        if (existing) {
+          const hasMatchingToken = providedToken ? verifyToken(providedToken, existing.ownerTokenHash) : false;
+          if (!hasMatchingToken) {
+            sendError('DEVICE_ID_IN_USE', 'This PC ID is already registered. Choose or generate a different PC ID.');
+            return;
+          }
+          existing.name = name;
+          existing.os = os;
+          existing.browser = browser;
+          existing.deviceType = deviceType;
+          existing.roomId = deviceId;
+          existing.hasPin = rooms.get(deviceId)?.hasPin ?? existing.hasPin;
+          existing.online = true;
+          existing.lastSeen = now;
+          existing.socket = ws;
+          record = existing;
+        } else {
+          if (registeredDevices.size >= MAX_REGISTERED_DEVICES) {
+            let oldestOfflineId: string | null = null;
+            let oldestOfflineTime = Infinity;
+            for (const [id, rec] of registeredDevices.entries()) {
+              if (!rec.online && rec.lastSeen < oldestOfflineTime) {
+                oldestOfflineTime = rec.lastSeen;
+                oldestOfflineId = id;
+              }
+            }
+            if (oldestOfflineId) {
+              registeredDevices.delete(oldestOfflineId);
+            } else {
+              sendError('REGISTRY_FULL', 'Device registry is currently full. Please try again later.');
+              return;
+            }
+          }
+
+          activeOwnerToken = crypto.randomBytes(16).toString('hex');
+          record = {
+            deviceId,
+            name,
+            os,
+            browser,
+            deviceType,
+            roomId: deviceId,
+            hasPin: rooms.get(deviceId)?.hasPin ?? false,
+            online: true,
+            lastSeen: now,
+            registeredAt: now,
+            ownerTokenHash: hashToken(activeOwnerToken),
+            socket: ws,
+          };
+          registeredDevices.set(deviceId, record);
+        }
+
+        // Clean up previous PC ID owned by this socket when changing PC ID
+        if (previousDeviceId && previousDeviceId !== deviceId) {
+          const prevRecord = registeredDevices.get(previousDeviceId);
+          if (
+            prevRecord &&
+            (prevRecord.socket === ws ||
+              (providedToken && verifyToken(providedToken, prevRecord.ownerTokenHash)))
+          ) {
+            registeredDevices.delete(previousDeviceId);
+            socketDeviceIds.delete(previousDeviceId);
+          }
+        }
+
+        socketDeviceIds.add(deviceId);
+
+        sendJson({
+          type: 'device_registered',
+          payload: {
+            device: toPublicDevice(record),
+            ownerToken: activeOwnerToken,
+          },
+        });
+        broadcastDeviceDirectory();
+        return;
+      }
+
+      if (type === 'unregister_device') {
+        const deviceId = typeof payload.deviceId === 'string' ? payload.deviceId.trim().toUpperCase() : '';
+        if (!ROOM_ID_REGEX.test(deviceId)) {
+          sendError('INVALID_DEVICE_ID', 'Invalid PC ID.');
+          return;
+        }
+        const providedToken = typeof payload.ownerToken === 'string' ? payload.ownerToken.trim() : '';
+        const existing = registeredDevices.get(deviceId);
+        if (!existing) {
+          socketDeviceIds.delete(deviceId);
+          sendJson({ type: 'device_unregistered', payload: { deviceId } });
+          return;
+        }
+        if (!verifyToken(providedToken, existing.ownerTokenHash)) {
+          sendError('UNAUTHORIZED', 'You do not have permission to unregister this PC ID.');
+          return;
+        }
+        registeredDevices.delete(deviceId);
+        socketDeviceIds.delete(deviceId);
+        sendJson({ type: 'device_unregistered', payload: { deviceId } });
+        broadcastDeviceDirectory();
         return;
       }
 
@@ -327,6 +558,7 @@ async function startServer() {
               createdAt: Date.now(),
             };
             rooms.set(rawRoomId, room);
+            syncRegisteredDevicePin(rawRoomId, room.hasPin);
           } else {
             const activeHostExists = Boolean(room.hostId && room.clients.has(room.hostId));
             const isSameHost = Boolean(currentPeer && currentPeer.roomId === rawRoomId && room.hostId === currentPeer.id);
@@ -352,6 +584,7 @@ async function startServer() {
                 allowClipboard: payload.permissions.allowClipboard !== false,
               };
             }
+            syncRegisteredDevicePin(rawRoomId, room.hasPin);
           }
         }
 
@@ -569,11 +802,11 @@ async function startServer() {
 
     ws.on('error', (err) => {
       console.warn('WebSocket client error:', err.message);
-      leaveCurrentRoom();
+      cleanupSocket();
     });
 
     ws.on('close', () => {
-      leaveCurrentRoom();
+      cleanupSocket();
     });
   });
 
@@ -590,6 +823,25 @@ async function startServer() {
         client.ws.send(data);
       }
     });
+  }
+
+  function broadcastDeviceDirectory() {
+    const data = JSON.stringify({
+      type: 'device_directory',
+      payload: { devices: getPublicRegisteredDevices() },
+    });
+    wss.clients.forEach((client) => {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(data);
+      }
+    });
+  }
+
+  function syncRegisteredDevicePin(roomId: string, hasPin: boolean) {
+    const record = registeredDevices.get(roomId);
+    if (!record || record.hasPin === hasPin) return;
+    record.hasPin = hasPin;
+    broadcastDeviceDirectory();
   }
 
   // Vite middleware in dev or static files in production

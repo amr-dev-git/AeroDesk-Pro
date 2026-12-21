@@ -51,6 +51,11 @@ class SignalingService {
     allowFileTransfer: true,
     allowClipboard: true,
   };
+  private registeredDevice: {
+    deviceId: string;
+    name: string;
+    ownerToken?: string;
+  } | null = null;
   private pingInterval: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
@@ -120,6 +125,14 @@ class SignalingService {
             this.reconnectTimer = setTimeout(() => {
               this.reconnectTimer = null;
               this.connect().then(() => {
+                this.requestDevices();
+                if (this.registeredDevice) {
+                  this.registerDevice(
+                    this.registeredDevice.deviceId,
+                    this.registeredDevice.name,
+                    this.registeredDevice.ownerToken
+                  );
+                }
                 if (this.currentRoomId) {
                   this.joinRoom(
                     this.currentRoomId,
@@ -204,6 +217,49 @@ class SignalingService {
   updatePermissions(permissions: RoomPermissions) {
     this.currentPermissions = permissions;
     this.send('update_permissions', permissions);
+  }
+
+  setRegisteredDeviceState(deviceId: string, name: string, ownerToken?: string) {
+    this.registeredDevice = {
+      deviceId: deviceId.trim().toUpperCase(),
+      name,
+      ownerToken,
+    };
+  }
+
+  clearRegisteredDevice() {
+    this.registeredDevice = null;
+  }
+
+  registerDevice(
+    deviceId: string,
+    name: string,
+    ownerToken?: string,
+    previousDeviceId?: string
+  ) {
+    const cleanId = deviceId.trim().toUpperCase();
+    const env = detectDeviceEnvironment();
+    return this.send('register_device', {
+      deviceId: cleanId,
+      name,
+      ownerToken: ownerToken || '',
+      previousDeviceId: previousDeviceId ? previousDeviceId.trim().toUpperCase() : '',
+      os: env.os,
+      browser: env.browser,
+      deviceType: env.deviceType,
+    });
+  }
+
+  unregisterDevice(deviceId: string, ownerToken?: string) {
+    const cleanId = deviceId.trim().toUpperCase();
+    return this.send('unregister_device', {
+      deviceId: cleanId,
+      ownerToken: ownerToken || '',
+    });
+  }
+
+  requestDevices() {
+    return this.send('get_devices', {});
   }
 
   send(type: string, payload: any, targetId?: string) {

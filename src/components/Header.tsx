@@ -10,6 +10,7 @@ import {
   X,
   ChevronDown,
   Check,
+  Copy,
 } from 'lucide-react';
 import { AeroLogo } from './AeroLogo';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -21,6 +22,8 @@ interface HeaderProps {
   onNavigate: (section: NavSection) => void;
   signalingState: SignalingConnectionState;
   deviceName: string;
+  deviceId: string;
+  isDeviceRegistered: boolean;
   onChangeDeviceName: (name: string) => void;
   notifications: LogEntry[];
   onClearNotifications: () => void;
@@ -33,6 +36,8 @@ export const Header: React.FC<HeaderProps> = ({
   onNavigate,
   signalingState,
   deviceName,
+  deviceId,
+  isDeviceRegistered,
   onChangeDeviceName,
   notifications,
   onClearNotifications,
@@ -42,6 +47,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [editingName, setEditingName] = useState(deviceName);
+  const [copiedId, setCopiedId] = useState(false);
 
   const topNavItems: { id: NavSection; label: string; icon: React.ComponentType<{ className?: string }>; matchSections: NavSection[] }[] = [
     { id: 'dashboard', label: 'Home', icon: Home, matchSections: ['dashboard', 'connect', 'host', 'virtual-desktop', 'diagnostics', 'logs', 'clipboard'] },
@@ -213,7 +219,31 @@ export const Header: React.FC<HeaderProps> = ({
 
           {showProfileMenu && (
             <div className="absolute right-0 mt-2 w-64 aero-glass rounded-xl p-3.5 z-50">
-              <div className="text-xs font-semibold text-white mb-2">Local Device Identity</div>
+              <div className="flex items-center justify-between text-xs font-semibold text-white mb-2">
+                <span>Local Device Identity</span>
+                <span className={`text-[10px] font-medium ${isDeviceRegistered ? 'text-emerald-400' : 'text-slate-400'}`}>
+                  {isDeviceRegistered ? 'Registered' : 'Local'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between px-2.5 py-1.5 mb-2.5 rounded-lg bg-[#060B1A] border border-cyan-500/20">
+                <span className="text-[11px] font-mono text-cyan-300 truncate">{deviceId}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard
+                      .writeText(deviceId)
+                      .then(() => {
+                        setCopiedId(true);
+                        setTimeout(() => setCopiedId(false), 1500);
+                      })
+                      .catch(() => {});
+                  }}
+                  className="text-slate-400 hover:text-cyan-300 shrink-0"
+                  title="Copy PC ID"
+                >
+                  {copiedId ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
+              </div>
               <form onSubmit={handleSaveName} className="space-y-2.5">
                 <input
                   type="text"
@@ -232,7 +262,7 @@ export const Header: React.FC<HeaderProps> = ({
                     }}
                     className="text-[11px] text-cyan-400 hover:text-cyan-300"
                   >
-                    Manage Devices
+                    Register / Devices
                   </button>
                   <button
                     type="submit"

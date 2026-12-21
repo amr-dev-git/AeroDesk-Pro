@@ -19,6 +19,7 @@ import {
   LogEntry,
   NavSection,
   PeerInfo,
+  RegisteredDevice,
   SavedDevice,
   SessionHistoryItem,
   StreamQualityConfig,
@@ -32,11 +33,37 @@ import {
 import { webrtcManager } from './services/webrtc';
 
 const STORAGE_KEYS = {
+  DEVICE_ID: 'aerodesk_device_id',
   DEVICE_NAME: 'aerodesk_device_name',
+  DEVICE_OWNER_TOKEN: 'aerodesk_device_owner_token',
+  DEVICE_REGISTERED: 'aerodesk_device_registered',
   SAVED_DEVICES: 'aerodesk_saved_devices',
   RECENT_SESSIONS: 'aerodesk_recent_sessions',
   STREAM_CONFIG: 'aerodesk_stream_config',
 };
+
+const VALID_ID_REGEX = /^[A-Z0-9_-]{3,32}$/;
+
+function generatePcId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const arr = new Uint32Array(1);
+    crypto.getRandomValues(arr);
+    return `PC-${10000 + (arr[0] % 90000)}`;
+  }
+  return `PC-${Math.floor(10000 + Math.random() * 90000)}`;
+}
+
+function getOrCreateLocalDeviceId(): string {
+  try {
+    const stored = localStorage.getItem(STORAGE_KEYS.DEVICE_ID)?.trim().toUpperCase() || '';
+    if (VALID_ID_REGEX.test(stored)) return stored;
+    const next = generatePcId();
+    localStorage.setItem(STORAGE_KEYS.DEVICE_ID, next);
+    return next;
+  } catch {
+    return generatePcId();
+  }
+}
 
 function safeReadJson<T>(key: string, fallback: T): T {
   try {
@@ -59,6 +86,16 @@ export default function App() {
 
   const [activeSection, setActiveSection] = useState<NavSection>(urlRoom ? 'sessions' : 'dashboard');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  const [deviceId, setDeviceId] = useState<string>(() => getOrCreateLocalDeviceId());
+  const [deviceOwnerToken, setDeviceOwnerToken] = useState<string>(
+    () => localStorage.getItem(STORAGE_KEYS.DEVICE_OWNER_TOKEN) || ''
+  );
+  const [isDeviceRegistered, setIsDeviceRegistered] = useState<boolean>(
+    () => localStorage.getItem(STORAGE_KEYS.DEVICE_REGISTERED) === 'true'
+  );
+  const [registeredDevices, setRegisteredDevices] = useState<RegisteredDevice[]>([]);
+  const [registrationError, setRegistrationError] = useState<string | null>(null);
 
   const [deviceName, setDeviceName] = useState<string>(() => {
     return (
@@ -83,9 +120,7 @@ export default function App() {
   );
 
   const [role, setRole] = useState<'host' | 'client'>(urlRoom ? urlRole : 'host');
-  const [roomId, setRoomId] = useState<string>(
-    () => urlRoom || `PC-${Math.floor(1000 + Math.random() * 9000)}`
-  );
+  const [roomId, setRoomId] = useState<string>(() => urlRoom || deviceId);
   const [hostPin, setHostPin] = useState('');
   const [captureSurface, setCaptureSurface] = useState<CaptureSurface>('monitor');
 
@@ -132,10 +167,20 @@ export default function App() {
   const roomIdRef = useRef(roomId);
   const configRef = useRef(config);
   const deviceNameRef = useRef(deviceName);
+  const deviceIdRef = useRef(deviceId);
+  const deviceOwnerTokenRef = useRef(deviceOwnerToken);
+  const isDeviceRegisteredRef = useRef(isDeviceRegistered);
+  const isHostingRef = useRef(isHosting);
+  const hasRemoteStreamRef = useRef(hasRemoteStream);
   roleRef.current = role;
   roomIdRef.current = roomId;
   configRef.current = config;
   deviceNameRef.current = deviceName;
+  deviceIdRef.current = deviceId;
+  deviceOwnerTokenRef.current = deviceOwnerToken;
+  isDeviceRegisteredRef.current = isDeviceRegistered;
+  isHostingRef.current = isHosting;
+  hasRemoteStreamRef.current = hasRemoteStream;
 
   const appendLog = useCallback(
     (level: LogEntry['level'], source: LogEntry['source'], message: string, notify = false) => {
@@ -178,6 +223,78 @@ export default function App() {
     setDeviceName(name);
     localStorage.setItem(STORAGE_KEYS.DEVICE_NAME, name);
     appendLog('info', 'System', `Local device renamed to "${name}".`);
+    if (isDeviceRegisteredRef.current) {
+      signalingService.registerDevice(
+        deviceIdRef.current,
+        name,
+        deviceOwnerTokenRef.current || undefined
+      );
+    }
+  };
+
+  const handleRegisterDevice = (name: string, desiredId: string) => {
+    const cleanName = name.trim().slice(0, 48);
+    const cleanId = desiredId.trim().toUpperCase();
+    if (!VALID_ID_REGEX.test(cleanId)) {
+      setRegistrationError('PC ID must be 3–32 characters (letters, numbers, - or _).');
+      return;
+    }
+    setRegistrationError(null);
+    const finalName = cleanName || deviceNameRef.current;
+    setDeviceName(finalName);
+    localStorage.setItem(STORAGE_KEYS.DEVICE_NAME, finalName);
+
+    const prevId = isDeviceRegisteredRef.current && deviceIdRef.current !== cleanId ? deviceIdRef.current : undefined;
+    const sent = signalingService.registerDevice(
+      cleanId,
+      finalName,
+      deviceOwnerTokenRef.current || undefined,
+      prevId
+    );
+    if (!sent) {
+      setRegistrationError('Signaling server is offline. Reconnecting...');
+    }
+  };
+
+  const handleUnregisterDevice = () => {
+    setRegistrationError(null);
+    const sent = signalingService.unregisterDevice(
+      deviceIdRef.current,
+      deviceOwnerTokenRef.current || undefined
+    );
+    if (!sent) {
+      setIsDeviceRegistered(false);
+      setDeviceOwnerToken('');
+      localStorage.removeItem(STORAGE_KEYS.DEVICE_REGISTERED);
+      localStorage.removeItem(STORAGE_KEYS.DEVICE_OWNER_TOKEN);
+      signalingService.clearRegisteredDevice();
+    }
+  };
+
+  const handleGenerateNewDeviceId = (autoSyncIfRegistered = false): string => {
+    const nextId = generatePcId();
+    setRegistrationError(null);
+    if (!isDeviceRegisteredRef.current) {
+      setDeviceId(nextId);
+      localStorage.setItem(STORAGE_KEYS.DEVICE_ID, nextId);
+      if (roleRef.current === 'host' && !isHostingRef.current && !hasRemoteStreamRef.current) {
+        setRoomId(nextId);
+        signalingService.joinRoom(nextId, 'host', deviceNameRef.current, '', {
+          allowControl: configRef.current.allowControl,
+          allowFileTransfer: configRef.current.allowFileTransfer,
+          allowClipboard: configRef.current.allowClipboard,
+        });
+      }
+      appendLog('info', 'System', `Generated new PC ID: ${nextId}`);
+    } else if (autoSyncIfRegistered) {
+      signalingService.registerDevice(
+        nextId,
+        deviceNameRef.current,
+        deviceOwnerTokenRef.current || undefined,
+        deviceIdRef.current
+      );
+    }
+    return nextId;
   };
 
   const handleUpdateConfig = (next: StreamQualityConfig) => {
@@ -275,10 +392,77 @@ export default function App() {
           }));
           appendLog('info', 'Security', 'Host updated room permissions.');
         }
+      } else if (data.type === 'device_directory') {
+        const list = Array.isArray(data.payload?.devices) ? (data.payload.devices as RegisteredDevice[]) : [];
+        setRegisteredDevices(
+          list.map((d) => ({
+            ...d,
+            isCurrent: d.deviceId === deviceIdRef.current,
+          }))
+        );
+      } else if (data.type === 'device_registered') {
+        const reg = data.payload?.device as RegisteredDevice | undefined;
+        const token = typeof data.payload?.ownerToken === 'string' ? data.payload.ownerToken : '';
+        if (reg) {
+          setDeviceId(reg.deviceId);
+          setDeviceName(reg.name);
+          setIsDeviceRegistered(true);
+          setRegistrationError(null);
+          localStorage.setItem(STORAGE_KEYS.DEVICE_ID, reg.deviceId);
+          localStorage.setItem(STORAGE_KEYS.DEVICE_NAME, reg.name);
+          localStorage.setItem(STORAGE_KEYS.DEVICE_REGISTERED, 'true');
+          if (token) {
+            setDeviceOwnerToken(token);
+            localStorage.setItem(STORAGE_KEYS.DEVICE_OWNER_TOKEN, token);
+            signalingService.setRegisteredDeviceState(reg.deviceId, reg.name, token);
+          } else {
+            signalingService.setRegisteredDeviceState(
+              reg.deviceId,
+              reg.name,
+              deviceOwnerTokenRef.current || undefined
+            );
+          }
+          setRegisteredDevices((prev) =>
+            prev.map((d) => ({ ...d, isCurrent: d.deviceId === reg.deviceId }))
+          );
+          if (
+            roleRef.current === 'host' &&
+            !isHostingRef.current &&
+            !hasRemoteStreamRef.current &&
+            roomIdRef.current !== reg.deviceId
+          ) {
+            setRoomId(reg.deviceId);
+            signalingService.joinRoom(reg.deviceId, 'host', reg.name, '', {
+              allowControl: configRef.current.allowControl,
+              allowFileTransfer: configRef.current.allowFileTransfer,
+              allowClipboard: configRef.current.allowClipboard,
+            });
+          }
+          appendLog('success', 'System', `Registered PC "${reg.name}" (${reg.deviceId}).`, true);
+        }
+      } else if (data.type === 'device_unregistered') {
+        const unregId = typeof data.payload?.deviceId === 'string' ? data.payload.deviceId : deviceIdRef.current;
+        setIsDeviceRegistered(false);
+        setDeviceOwnerToken('');
+        setRegistrationError(null);
+        localStorage.removeItem(STORAGE_KEYS.DEVICE_REGISTERED);
+        localStorage.removeItem(STORAGE_KEYS.DEVICE_OWNER_TOKEN);
+        signalingService.clearRegisteredDevice();
+        appendLog('info', 'System', `Unregistered PC ID ${unregId}.`);
       } else if (data.type === 'signaling_error') {
+        const code = data.payload?.code || '';
         const msg = data.payload?.message || 'Signaling error occurred.';
-        setConnectionError(msg);
-        appendLog('error', 'Security', msg, true);
+        if (
+          code === 'DEVICE_ID_IN_USE' ||
+          code === 'INVALID_DEVICE_ID' ||
+          code === 'REGISTRY_FULL'
+        ) {
+          setRegistrationError(msg);
+          appendLog('error', 'Security', msg, true);
+        } else {
+          setConnectionError(msg);
+          appendLog('error', 'Security', msg, true);
+        }
       }
     });
 
@@ -377,6 +561,19 @@ export default function App() {
     });
 
     signalingService.connect().then(() => {
+      signalingService.requestDevices();
+      if (isDeviceRegisteredRef.current) {
+        signalingService.setRegisteredDeviceState(
+          deviceIdRef.current,
+          deviceNameRef.current,
+          deviceOwnerTokenRef.current || undefined
+        );
+        signalingService.registerDevice(
+          deviceIdRef.current,
+          deviceNameRef.current,
+          deviceOwnerTokenRef.current || undefined
+        );
+      }
       webrtcManager.setRole(roleRef.current);
       signalingService.joinRoom(
         roomIdRef.current,
@@ -466,12 +663,12 @@ export default function App() {
   };
 
   const currentDevice: SavedDevice = {
-    id: 'local_device',
+    id: deviceId,
     name: deviceName,
     os: env.os,
     browser: env.browser,
     deviceType: env.deviceType,
-    lastRoomId: roomId,
+    lastRoomId: deviceId,
     lastSeen: Date.now(),
     online: signalingState === 'connected',
     isCurrent: true,
@@ -515,6 +712,8 @@ export default function App() {
         onNavigate={setActiveSection}
         signalingState={signalingState}
         deviceName={deviceName}
+        deviceId={deviceId}
+        isDeviceRegistered={isDeviceRegistered}
         onChangeDeviceName={handleChangeDeviceName}
         notifications={notifications}
         onClearNotifications={() => setNotifications([])}
@@ -562,6 +761,10 @@ export default function App() {
               }}
               connectionError={connectionError}
               displayMediaSupported={displayMediaSupported}
+              deviceId={deviceId}
+              isDeviceRegistered={isDeviceRegistered}
+              registeredDevices={registeredDevices}
+              onGenerateNewDeviceId={() => handleGenerateNewDeviceId(true)}
             />
           )}
 
@@ -598,7 +801,14 @@ export default function App() {
           {activeSection === 'devices' && (
             <DevicesPanel
               currentDevice={currentDevice}
-              onRenameCurrentDevice={handleChangeDeviceName}
+              deviceId={deviceId}
+              isDeviceRegistered={isDeviceRegistered}
+              signalingState={signalingState}
+              registrationError={registrationError}
+              registeredDevices={registeredDevices}
+              onRegisterDevice={handleRegisterDevice}
+              onUnregisterDevice={handleUnregisterDevice}
+              onGenerateNewDeviceId={() => handleGenerateNewDeviceId(false)}
               onlinePeers={peers}
               savedDevices={savedDevices}
               onAddSavedDevice={handleAddSavedDevice}

@@ -25,11 +25,18 @@ import {
   Copy,
   Check,
   ShieldAlert,
+  RefreshCw,
+  UserPlus,
+  Laptop,
+  Smartphone,
+  Lock,
+  Globe,
 } from 'lucide-react';
 import {
   CaptureSurface,
   NavSection,
   PeerInfo,
+  RegisteredDevice,
   SessionHistoryItem,
   StreamQualityConfig,
   StreamStats,
@@ -61,6 +68,10 @@ interface DashboardHomeProps {
   onClearHistory: () => void;
   connectionError: string | null;
   displayMediaSupported: boolean;
+  deviceId: string;
+  isDeviceRegistered: boolean;
+  registeredDevices: RegisteredDevice[];
+  onGenerateNewDeviceId: () => void;
 }
 
 export const DashboardHome: React.FC<DashboardHomeProps> = ({
@@ -88,6 +99,10 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
   onClearHistory,
   connectionError,
   displayMediaSupported,
+  deviceId,
+  isDeviceRegistered,
+  registeredDevices,
+  onGenerateNewDeviceId,
 }) => {
   const [quickRoomId, setQuickRoomId] = useState('');
   const [quickPin, setQuickPin] = useState('');
@@ -95,6 +110,7 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
   const [copiedRoom, setCopiedRoom] = useState(false);
   const [jsMemoryPct, setJsMemoryPct] = useState<number | null>(null);
   const miniVideoRef = useRef<HTMLVideoElement>(null);
+  const quickPinInputRef = useRef<HTMLInputElement>(null);
 
   const cpuThreads = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 0 : 0;
 
@@ -163,6 +179,18 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
     e.preventDefault();
     if (!quickRoomId.trim()) return;
     onQuickConnect(quickRoomId.trim().toUpperCase(), quickPin.trim());
+  };
+
+  const otherRegisteredDevices = registeredDevices.filter((d) => d.deviceId !== deviceId);
+
+  const handleSelectRegisteredDevice = (dev: RegisteredDevice) => {
+    if (dev.hasPin) {
+      setQuickRoomId(dev.roomId);
+      setQuickPin('');
+      quickPinInputRef.current?.focus();
+    } else {
+      onQuickConnect(dev.roomId, '');
+    }
   };
 
   return (
@@ -349,6 +377,7 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
                 <label className="block text-xs font-medium text-slate-300 mb-1.5">PIN (Optional)</label>
                 <div className="relative">
                   <input
+                    ref={quickPinInputRef}
                     type={showQuickPin ? 'text' : 'password'}
                     value={quickPin}
                     onChange={(e) => setQuickPin(e.target.value)}
@@ -392,15 +421,38 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleCopyInvite}
-                  className="px-2.5 py-1 rounded-lg bg-[#0A132C] border border-cyan-500/30 hover:border-cyan-400 text-[11px] font-mono text-cyan-300 flex items-center gap-1.5 shrink-0"
-                  title="Copy Room Link"
-                >
-                  {copiedRoom ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                  <span>{roomId}</span>
-                </button>
+                <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={onGenerateNewDeviceId}
+                    className="p-1.5 rounded-lg bg-[#0A132C] border border-cyan-500/30 hover:border-cyan-400 text-slate-300 hover:text-cyan-300 transition-colors cursor-pointer"
+                    title="Generate new PC ID"
+                    aria-label="Generate new PC ID"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyInvite}
+                    className="px-2.5 py-1 rounded-lg bg-[#0A132C] border border-cyan-500/30 hover:border-cyan-400 text-[11px] font-mono text-cyan-300 flex items-center gap-1.5"
+                    title="Copy Room Link"
+                  >
+                    {copiedRoom ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    <span>{roomId}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('devices')}
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                      isDeviceRegistered
+                        ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/25'
+                        : 'bg-cyan-500/15 border-cyan-400/40 text-cyan-300 hover:bg-cyan-500/25'
+                    }`}
+                  >
+                    <UserPlus className="w-3 h-3" />
+                    <span>{isDeviceRegistered ? 'Registered' : 'Register PC'}</span>
+                  </button>
+                </div>
               </div>
 
               {/* Capture Surface Selector */}
@@ -547,6 +599,80 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
               </button>
             )}
           </div>
+        </section>
+
+        {/* Registered PCs Quick Connect Bar */}
+        <section className="aero-glass rounded-2xl p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-white">
+              <Globe className="w-4 h-4 text-cyan-400" />
+              <span>Registered PCs</span>
+              <span className="text-xs font-mono font-normal text-slate-400">
+                ({registeredDevices.filter((d) => d.online).length} online)
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('devices')}
+              className="text-xs text-cyan-400 hover:text-cyan-300 font-semibold cursor-pointer"
+            >
+              {isDeviceRegistered ? 'Manage PCs' : 'Register This PC'}
+            </button>
+          </div>
+
+          {otherRegisteredDevices.length === 0 ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-400 py-1">
+              <span>
+                Your PC ID is <span className="font-mono text-cyan-300">{deviceId}</span>. Register each computer in{' '}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('devices')}
+                  className="text-cyan-300 underline hover:text-cyan-200 cursor-pointer"
+                >
+                  Devices
+                </button>{' '}
+                to see multiple PCs here for 1-click connect.
+              </span>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {otherRegisteredDevices.slice(0, 6).map((dev) => (
+                <div
+                  key={dev.deviceId}
+                  className="p-3 rounded-xl bg-[#070E22]/85 border border-cyan-500/20 flex items-center justify-between gap-2"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-lg bg-blue-500/15 border border-blue-400/30 flex items-center justify-center text-cyan-300 shrink-0">
+                      {dev.deviceType === 'mobile' ? (
+                        <Smartphone className="w-4 h-4" />
+                      ) : (
+                        <Laptop className="w-4 h-4" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-white truncate">{dev.name}</div>
+                      <div className="text-[11px] font-mono text-cyan-300 flex items-center gap-1 truncate">
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            dev.online ? 'bg-emerald-400' : 'bg-slate-500'
+                          }`}
+                        />
+                        <span className="truncate">{dev.deviceId}</span>
+                        {dev.hasPin && <Lock className="w-3 h-3 text-amber-400 shrink-0" />}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectRegisteredDevice(dev)}
+                    className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 text-cyan-300 text-[11px] font-semibold shrink-0 cursor-pointer"
+                  >
+                    {dev.hasPin ? 'PIN' : 'Connect'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       </div>
 

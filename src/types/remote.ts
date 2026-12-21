@@ -56,6 +56,20 @@ export interface SavedDevice {
   isCurrent?: boolean;
 }
 
+export interface RegisteredDevice {
+  deviceId: string;
+  name: string;
+  os: string;
+  browser: string;
+  deviceType: 'desktop' | 'mobile';
+  roomId: string;
+  hasPin: boolean;
+  online: boolean;
+  lastSeen: number;
+  registeredAt: number;
+  isCurrent?: boolean;
+}
+
 export interface SessionHistoryItem {
   id: string;
   roomId: string;

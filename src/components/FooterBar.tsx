@@ -42,8 +42,8 @@ export const FooterBar: React.FC = () => {
         >
           <Github className="w-4 h-4 text-white" />
           <div className="leading-tight text-left">
-            <div className="text-xs font-semibold text-white">Open Source</div>
-            <div className="text-[10px] font-mono text-emerald-400">Apache-2.0 · amr-dev-git</div>
+            <div className="text-xs font-semibold text-white">Deployed by Amir Hossain</div>
+            <div className="text-[10px] font-mono text-emerald-400">amr-dev-git · Apache-2.0</div>
           </div>
         </a>
       </div>
